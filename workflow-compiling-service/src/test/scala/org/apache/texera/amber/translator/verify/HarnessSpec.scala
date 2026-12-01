@@ -124,6 +124,11 @@ class HarnessSpec extends AnyFlatSpec with Matchers {
       """out1df = pd.DataFrame({"kind": [str(_v.predict([[1.0]])[0]) for _v in in1df["blob"]]})"""
   }
 
+  /** Runs the body it is given. */
+  private class BodyOp(body: String) extends BlobTypeOp {
+    override def generateStandaloneCode(): String = body
+  }
+
   /** Spells out each cell of its `x` column as Python prints it. */
   private class DoubleTextOp extends BlobTypeOp {
     override def generateStandaloneCode(): String =
@@ -442,5 +447,32 @@ class HarnessSpec extends AnyFlatSpec with Matchers {
 
   it should "hand any other binary cell to the script as bytes" taggedAs NeedsPython in {
     blobKind(Array[Byte](0, 1, 2)) should include("\"kind\":\"bytes\"")
+  }
+
+  private def runStandalone(
+      prefix: String,
+      rowSchema: Schema,
+      inputRows: Seq[Tuple],
+      opDesc: LogicalOp with StandaloneCodeGenerator
+  ): (Path, java.util.List[String]) = {
+    val dir = Files.createTempDirectory(prefix)
+    val input = dir.resolve("input_port_0.jsonl")
+    TupleIO.writeTuples(input, inputRows.iterator, rowSchema)
+    val result = StandaloneRunner.run(opDesc, Map(1 -> input), 1, dir.resolve("standalone"))
+    (dir, Files.readAllLines(result.outputs(1)))
+  }
+
+  // A comparison that only reads the input must pass even when it starts a line.
+  it should "let an operator read its input" taggedAs NeedsPython in {
+    val body = "out1df = in1df[\n    in1df[\"id\"] == 1\n]"
+    val (_, lines) = runStandalone("harness-spec-read-", schema, rows, new BodyOp(body))
+    lines should have size 1
+  }
+
+  it should "stop an operator that writes to its input through an alias" taggedAs NeedsPython in {
+    val body = "alias = in1df\nalias[\"id\"] += 10\nout1df = alias"
+    val e = the[StandaloneExecutionException] thrownBy
+      runStandalone("harness-spec-write-", schema, rows, new BodyOp(body))
+    e.stderr should include("the operator changed in1df")
   }
 }
